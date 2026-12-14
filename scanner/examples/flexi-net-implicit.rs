@@ -47,6 +47,7 @@ use eipscanne_rs::cip::message::data::CipDataOpt;
 use eipscanne_rs::cip::object_ids::ASSEMBLY_CLASS_ID;
 use eipscanne_rs::cip::path::{
     CipPath, ElectronicKey, LogicalPathSegment, LogicalSegmentType, MajorRevisionCompatibility,
+    PathSegment,
 };
 use eipscanne_rs::cip::types::{CipUint, CipUsint};
 use eipscanne_rs::eip::constants::{ETHERNET_IP_IO_UDP_PORT, ETHERNET_IP_TCP_PORT};
@@ -153,7 +154,7 @@ impl Args {
             // The configuration instance is above 255, so it needs a 16-bit segment; the
             // connection points fit in 8 bits
             connection_path: CipPath::from_segments(vec![
-                LogicalPathSegment::new_electronic_key(ElectronicKey {
+                PathSegment::ElectronicKey(ElectronicKey {
                     vendor_id: VENDOR_ID,
                     device_type: DEVICE_TYPE,
                     product_code: PRODUCT_CODE,
@@ -163,16 +164,22 @@ impl Args {
                         .build(),
                     minor_revision: MINOR_REVISION,
                 }),
-                LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, ASSEMBLY_CLASS_ID),
-                LogicalPathSegment::new_u16(LogicalSegmentType::InstanceId, CONFIGURATION_INSTANCE),
-                LogicalPathSegment::new_u8(
+                PathSegment::Logical(LogicalPathSegment::new_u8(
+                    LogicalSegmentType::ClassId,
+                    ASSEMBLY_CLASS_ID,
+                )),
+                PathSegment::Logical(LogicalPathSegment::new_u16(
+                    LogicalSegmentType::InstanceId,
+                    CONFIGURATION_INSTANCE,
+                )),
+                PathSegment::Logical(LogicalPathSegment::new_u8(
                     LogicalSegmentType::ConnectionPoint,
                     OUTPUT_CONNECTION_POINT,
-                ),
-                LogicalPathSegment::new_u8(
+                )),
+                PathSegment::Logical(LogicalPathSegment::new_u8(
                     LogicalSegmentType::ConnectionPoint,
                     INPUT_CONNECTION_POINT,
-                ),
+                )),
             ]),
         }
     }

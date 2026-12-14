@@ -29,9 +29,7 @@ use eipscanne_rs::cip::message::shared::ServiceCode;
 use eipscanne_rs::cip::object_ids::{
     IDENTITY_CLASS_ID, IDENTITY_INSTANCE_ID, MESSAGE_ROUTER_CLASS_ID, MESSAGE_ROUTER_INSTANCE_ID,
 };
-use eipscanne_rs::cip::path::{
-    CipPath, ElectronicKey, LogicalPathSegment, MajorRevisionCompatibility,
-};
+use eipscanne_rs::cip::path::{CipPath, ElectronicKey, MajorRevisionCompatibility, PathSegment};
 use eipscanne_rs::cip::types::{CipShortString, CipUdint, CipUint};
 use eipscanne_rs::eip::command::{CommandSpecificData, EnIpCommand};
 use eipscanne_rs::eip::packet::EnIpPacket;
@@ -280,7 +278,7 @@ async fn a_leading_electronic_key_is_accepted() {
     let mut request = forward_open_request(1);
     request.connection_path.segments.insert(
         0,
-        LogicalPathSegment::new_electronic_key(ElectronicKey {
+        PathSegment::ElectronicKey(ElectronicKey {
             vendor_id: 342,
             device_type: 0x2b,
             product_code: 1,

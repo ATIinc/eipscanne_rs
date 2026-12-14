@@ -15,9 +15,7 @@ use eipscanne_rs::cip::connection_manager::parameters::{
 use eipscanne_rs::cip::connection_manager::response::ConnectionManagerExtendedStatus;
 use eipscanne_rs::cip::message::response::{Rejection, ResponseStatusCode};
 use eipscanne_rs::cip::message::shared::ServiceCode;
-use eipscanne_rs::cip::path::{
-    CipPath, ElectronicKey, LogicalPathSegment, LogicalSegmentType, PathData,
-};
+use eipscanne_rs::cip::path::{CipPath, ElectronicKey, LogicalSegmentType, PathData, PathSegment};
 use eipscanne_rs::cip::types::CipUint;
 
 use crate::message_router::MessageRouter;
@@ -114,8 +112,8 @@ pub(crate) fn split_electronic_key(path: &CipPath) -> (CipPath, Option<Electroni
     let mut segments = Vec::new();
     let mut electronic_key = None;
     for (index, segment) in path.segments.iter().enumerate() {
-        match segment.data {
-            PathData::ElectronicKey(key) if electronic_key.is_none() => {
+        match segment {
+            PathSegment::ElectronicKey(key) if electronic_key.is_none() => {
                 if index != 0 {
                     tracing::warn!(
                         index,
@@ -123,7 +121,7 @@ pub(crate) fn split_electronic_key(path: &CipPath) -> (CipPath, Option<Electroni
                         "electronic key is not the path's first segment"
                     );
                 }
-                electronic_key = Some(key);
+                electronic_key = Some(*key);
             }
             _ => segments.push(*segment),
         }
@@ -186,17 +184,19 @@ pub(crate) fn class_instance_and_attribute(path: &CipPath) -> Option<(u16, u16, 
     }
 }
 
-/// The value of a segment of `logical_segment_type`
+/// The value of a logical segment of `logical_segment_type`
 pub(crate) fn segment_id(
-    segment: &LogicalPathSegment,
+    segment: &PathSegment,
     logical_segment_type: LogicalSegmentType,
 ) -> Option<u16> {
+    let PathSegment::Logical(segment) = segment else {
+        return None;
+    };
     if segment.path_definition.logical_segment_type() != logical_segment_type {
         return None;
     }
     match segment.data {
         PathData::FormatAsU8(value) => Some(value.into()),
         PathData::FormatAsU16(value) => Some(value),
-        PathData::ElectronicKey(_) => None,
     }
 }
