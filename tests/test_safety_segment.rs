@@ -2,6 +2,7 @@ use std::io::Cursor;
 use std::net::Ipv4Addr;
 
 use binrw::{BinRead, BinWrite};
+use jiff::civil::{self, DateTime};
 
 use hex_assert::prelude::*;
 
@@ -9,30 +10,27 @@ use eipscanne_rs::cip::object_ids::ASSEMBLY_CLASS_ID;
 use eipscanne_rs::cip::path::{CipPath, LogicalPathSegment, LogicalSegmentType, PathSegment};
 use eipscanne_rs::cip::safety::identity::{Scid, Unid};
 use eipscanne_rs::cip::safety::segment::SafetyNetworkSegment;
-use eipscanne_rs::cip::types::{CipByte, CipDateAndTime};
+use eipscanne_rs::cip::types::CipByte;
 
-/// SNN 4D43_0404_A178 as Safety Designer shows it: the date, then the time of day
-const SAFETY_NETWORK_NUMBER: CipDateAndTime = CipDateAndTime {
-    time_of_day: 0x0404_A178,
-    date: 0x4D43,
-};
+/// SNN 4D43_0404_A178 as Safety Designer shows it
+const SAFETY_NETWORK_NUMBER: DateTime = civil::date(2026, 2, 25).at(18, 43, 32, 344_000_000);
 
 fn segment() -> SafetyNetworkSegment {
+    let safety_network_number = SAFETY_NETWORK_NUMBER.try_into().unwrap();
     SafetyNetworkSegment {
         scid: Scid {
             configuration_crc: 0x53E6_936A,
-            // 2026-12-10 21:06:50.170
-            configuration_time_stamp: CipDateAndTime {
-                time_of_day: 76_010_170,
-                date: 20_067,
-            },
+            configuration_time_stamp: civil::date(2026, 12, 10)
+                .at(21, 6, 50, 170_000_000)
+                .try_into()
+                .unwrap(),
         },
         target_unid: Unid {
-            safety_network_number: SAFETY_NETWORK_NUMBER,
+            safety_network_number,
             node_address: u32::from(Ipv4Addr::new(172, 31, 19, 210)),
         },
         originator_unid: Unid {
-            safety_network_number: SAFETY_NETWORK_NUMBER,
+            safety_network_number,
             node_address: u32::from(Ipv4Addr::new(172, 31, 19, 1)),
         },
         ping_interval_epi_multiplier: 100,

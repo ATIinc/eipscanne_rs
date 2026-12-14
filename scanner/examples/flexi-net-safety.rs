@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use bilge::prelude::{u4, u7, u9};
 use binrw::BinRead;
 use clap::Parser;
+use jiff::civil::{self, DateTime};
 use tokio::net::UdpSocket;
 use tokio::signal::ctrl_c;
 use tokio::time::{interval, sleep_until};
@@ -53,7 +54,7 @@ use eipscanne_rs::cip::safety::message::{DataMessage, TIME_COORDINATION_LEN};
 use eipscanne_rs::cip::safety::producer::SafetyProducer;
 use eipscanne_rs::cip::safety::reply::SafetyApplicationReply;
 use eipscanne_rs::cip::safety::segment::{SafetyNetworkSegment, connection_parameters_crc};
-use eipscanne_rs::cip::types::{CipDateAndTime, CipUint, CipUsint};
+use eipscanne_rs::cip::types::{CipUdint, CipUint, CipUsint};
 use eipscanne_rs::eip::constants::{ETHERNET_IP_IO_UDP_PORT, ETHERNET_IP_TCP_PORT};
 use eipscanne_rs::eip::io_packet::EnIpIoPacket;
 use scanner::error::Error;
@@ -81,21 +82,12 @@ const PRODUCT_CODE: CipUint = 11584;
 const MAJOR_REVISION: CipUsint = 1;
 const MINOR_REVISION: CipUsint = 1;
 
-/// The flexi-net's Safety Network Number as Safety Designer shows it, 4D43_0404_A178: the date
-/// (2026-02-25), then the time of day (18:43:32.344). The scanner is on the same network.
-const SAFETY_NETWORK_NUMBER: CipDateAndTime = CipDateAndTime {
-    time_of_day: 0x0404_A178,
-    date: 0x4D43,
-};
-/// The configuration on the device (SCID): its CRC and when Safety Designer made it, 2026-12-10
-/// 21:06:50.170
-const SCID: Scid = Scid {
-    configuration_crc: 0x53E6_936A,
-    configuration_time_stamp: CipDateAndTime {
-        time_of_day: 76_010_170,
-        date: 20_067,
-    },
-};
+/// The flexi-net's Safety Network Number, which Safety Designer shows as 4D43_0404_A178. The
+/// scanner is on the same network.
+const SAFETY_NETWORK_NUMBER: DateTime = civil::date(2026, 2, 25).at(18, 43, 32, 344_000_000);
+/// The configuration on the device (SCID): its CRC and when Safety Designer made it
+const CONFIGURATION_CRC: CipUdint = 0x53E6_936A;
+const CONFIGURATION_TIME_STAMP: DateTime = civil::date(2026, 12, 10).at(21, 6, 50, 170_000_000);
 
 /// Productions per ping interval, the usual values for inputs and outputs
 const INPUT_PING_INTERVAL_EPI_MULTIPLIER: u16 = 100;
@@ -176,14 +168,22 @@ impl Args {
         // EPI x (timeout multiplier + 2) in 128 µs counts: the oldest the data may get
         let network_time_expectation_multiplier =
             (self.epi_us() * (u32::from(self.timeout_multiplier) + 2)).div_ceil(128) as u16;
+        let safety_network_number = SAFETY_NETWORK_NUMBER
+            .try_into()
+            .expect("the SNN date is within the CIP date range");
         SafetyNetworkSegment {
-            scid: SCID,
+            scid: Scid {
+                configuration_crc: CONFIGURATION_CRC,
+                configuration_time_stamp: CONFIGURATION_TIME_STAMP
+                    .try_into()
+                    .expect("the SCTS date is within the CIP date range"),
+            },
             target_unid: Unid {
-                safety_network_number: SAFETY_NETWORK_NUMBER,
+                safety_network_number,
                 node_address: u32::from(self.host),
             },
             originator_unid: Unid {
-                safety_network_number: SAFETY_NETWORK_NUMBER,
+                safety_network_number,
                 node_address: u32::from(self.originator_ip),
             },
             ping_interval_epi_multiplier,
