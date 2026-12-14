@@ -94,10 +94,7 @@ fn test_data_message_refuses_corruption() {
 
 #[test]
 fn test_time_coordination_layout_and_round_trip() {
-    let time_coordination = TimeCoordination {
-        ping_count_reply: u2::new(0),
-        consumer_time_value: 0xbeef,
-    };
+    let time_coordination = TimeCoordination::new(u2::new(0), 0xbeef);
     let bytes = time_coordination.encode(PRODUCER_IDENTIFIER);
 
     // Ping response and even parity (0x88), time, second ack byte, CRC-S3

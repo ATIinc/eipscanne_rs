@@ -1,7 +1,10 @@
 //! The two messages of a base format safety connection: the data message the producer sends
 //! every EPI, and the Time Coordination message the consumer sends back.
 
+use std::io::Cursor;
+
 use bilge::prelude::{BuilderBits, DebugBits, FromBits, bitsize, u2, u3};
+use binrw::{BinRead, BinWrite, binrw};
 
 use crate::cip::io_data::RunOrIdle;
 use crate::cip::safety::crc::{CRC_S1, CRC_S2, CRC_S3};
@@ -15,6 +18,8 @@ pub const MAX_DATA_LEN: usize = 250;
 
 /// The mode byte of a data message: run/idle and the ping count, each with a redundant copy
 #[bitsize(8)]
+#[binrw]
+#[brw(little)]
 #[derive(FromBits, PartialEq, DebugBits, Copy, Clone, BuilderBits)]
 pub struct ModeByte {
     /// Changes once per ping interval; each change asks the consumer for a Time Coordination
@@ -87,12 +92,27 @@ impl ModeByte {
 // ^^^^^^^^ End of ModeByte impl ^^^^^^^^
 
 /// A data message: the safety data, its mode byte and the time it was sampled
+#[binrw]
+#[brw(little)]
+#[br(import(producer_identifier: SafetyId, data_len: usize))]
+#[bw(import(producer_identifier: SafetyId))]
 #[derive(Debug, PartialEq, Clone)]
 pub struct DataMessage {
+    #[br(count = data_len)]
     pub data: Vec<u8>,
     pub mode: ModeByte,
+    #[br(temp, args(data_len))]
+    #[br(assert(crcs.matches(producer_identifier, mode, &data), Error::Crc))]
+    #[br(assert(crcs.complements(&data), Error::Complement))]
+    #[bw(calc = DataCrcs::new(producer_identifier, *mode, data))]
+    crcs: DataCrcs,
     /// When the data was sampled, in 128 µs counts of the consumer's clock
     pub time_stamp: u16,
+    #[br(temp)]
+    #[br(assert(time_stamp_crc_s1 == time_stamp_crc(producer_identifier, mode, time_stamp), Error::Crc))]
+    #[br(assert(mode.is_consistent(), Error::Complement))]
+    #[bw(calc = time_stamp_crc(producer_identifier, *mode, *time_stamp))]
+    time_stamp_crc_s1: u8,
 }
 
 // ======= Start of DataMessage impl ========
@@ -113,24 +133,10 @@ impl DataMessage {
         if !(1..=MAX_DATA_LEN).contains(&data_len) {
             return Err(Error::Size(data_len));
         }
-        let mode = self.mode;
-        let complement: Vec<u8> = self.data.iter().map(|byte| !byte).collect();
-
-        let mut bytes = self.data.clone();
-        bytes.push(u8::from(mode));
-        if data_len <= 2 {
-            bytes.push(short_actual_crc(producer_identifier, mode, &self.data));
-            bytes.push(short_complement_crc(producer_identifier, mode, &complement));
-        } else {
-            bytes.extend(long_crc(producer_identifier, mode, &self.data).to_le_bytes());
-            bytes.extend(&complement);
-            bytes.extend(
-                long_crc(producer_identifier, mode.complement(), &complement).to_le_bytes(),
-            );
-        }
-        bytes.extend(self.time_stamp.to_le_bytes());
-        bytes.push(time_stamp_crc(producer_identifier, mode, self.time_stamp));
-        Ok(bytes)
+        let mut bytes = Cursor::new(Vec::new());
+        self.write_args(&mut bytes, (producer_identifier,))
+            .expect("a Vec takes every byte");
+        Ok(bytes.into_inner())
     }
 
     /// Reads a message from `bytes`, checking every CRC (seeded with `producer_identifier`), the
@@ -141,55 +147,82 @@ impl DataMessage {
             len if len >= 14 && len % 2 == 0 && (len - 8) / 2 <= MAX_DATA_LEN => (len - 8) / 2,
             len => return Err(Error::Size(len)),
         };
-        let data = &bytes[..data_len];
-        let mode = ModeByte::from(bytes[data_len]);
-
-        let time_stamp_at = if data_len <= 2 {
-            let complement: Vec<u8> = data.iter().map(|byte| !byte).collect();
-            if bytes[data_len + 1] != short_actual_crc(producer_identifier, mode, data)
-                || bytes[data_len + 2]
-                    != short_complement_crc(producer_identifier, mode, &complement)
-            {
-                return Err(Error::Crc);
-            }
-            data_len + 3
-        } else {
-            let complement = &bytes[data_len + 3..2 * data_len + 3];
-            if read_u16(bytes, data_len + 1) != long_crc(producer_identifier, mode, data)
-                || read_u16(bytes, 2 * data_len + 3)
-                    != long_crc(producer_identifier, mode.complement(), complement)
-            {
-                return Err(Error::Crc);
-            }
-            if data
-                .iter()
-                .zip(complement)
-                .any(|(byte, inverse)| *inverse != !byte)
-            {
-                return Err(Error::Complement);
-            }
-            2 * data_len + 5
-        };
-        let time_stamp = read_u16(bytes, time_stamp_at);
-        if bytes[time_stamp_at + 2] != time_stamp_crc(producer_identifier, mode, time_stamp) {
-            return Err(Error::Crc);
-        }
-
-        if !mode.is_consistent() {
-            return Err(Error::Complement);
-        }
-        Ok(DataMessage {
-            data: data.to_vec(),
-            mode,
-            time_stamp,
-        })
+        DataMessage::read_args(&mut Cursor::new(bytes), (producer_identifier, data_len))
+            .map_err(failed_check)
     }
 }
 
 // ^^^^^^^^ End of DataMessage impl ^^^^^^^^
 
+/// The CRCs of a data message; past 2 bytes of data, the complement of the data between them
+#[binrw]
+#[brw(little)]
+#[br(import(data_len: usize))]
+#[derive(Debug, PartialEq, Clone)]
+enum DataCrcs {
+    #[br(pre_assert(data_len <= 2))]
+    Short { actual_crc: u8, complement_crc: u8 },
+    Long {
+        actual_crc: u16,
+        #[br(count = data_len)]
+        complement: Vec<u8>,
+        complement_crc: u16,
+    },
+}
+
+// ======= Start of DataCrcs impl ========
+
+impl DataCrcs {
+    fn new(producer_identifier: SafetyId, mode: ModeByte, data: &[u8]) -> Self {
+        let complement: Vec<u8> = data.iter().map(|byte| !byte).collect();
+        if data.len() <= 2 {
+            DataCrcs::Short {
+                actual_crc: short_actual_crc(producer_identifier, mode, data),
+                complement_crc: short_complement_crc(producer_identifier, mode, &complement),
+            }
+        } else {
+            DataCrcs::Long {
+                actual_crc: long_crc(producer_identifier, mode, data),
+                complement_crc: long_crc(producer_identifier, mode.complement(), &complement),
+                complement,
+            }
+        }
+    }
+
+    /// Every CRC matches what it covers: the data, or the complement the message carries
+    fn matches(&self, producer_identifier: SafetyId, mode: ModeByte, data: &[u8]) -> bool {
+        match self {
+            DataCrcs::Short { .. } => *self == DataCrcs::new(producer_identifier, mode, data),
+            DataCrcs::Long {
+                actual_crc,
+                complement,
+                complement_crc,
+            } => {
+                *actual_crc == long_crc(producer_identifier, mode, data)
+                    && *complement_crc
+                        == long_crc(producer_identifier, mode.complement(), complement)
+            }
+        }
+    }
+
+    /// The complement the message carries inverts every byte of the data
+    fn complements(&self, data: &[u8]) -> bool {
+        match self {
+            DataCrcs::Short { .. } => true,
+            DataCrcs::Long { complement, .. } => data
+                .iter()
+                .zip(complement)
+                .all(|(byte, inverse)| *inverse == !byte),
+        }
+    }
+}
+
+// ^^^^^^^^ End of DataCrcs impl ^^^^^^^^
+
 /// The first byte of a Time Coordination message
 #[bitsize(8)]
+#[binrw]
+#[brw(little)]
 #[derive(FromBits, PartialEq, DebugBits, Copy, Clone, BuilderBits)]
 struct AckByte {
     ping_count_reply: u2,
@@ -202,6 +235,17 @@ struct AckByte {
 // ======= Start of AckByte impl ========
 
 impl AckByte {
+    /// An ack byte with its parity bit set to make the parity even
+    fn new_checked(ping_count_reply: u2, ping_response: bool) -> Self {
+        let mut ack = AckByte::builder()
+            .ping_count_reply(ping_count_reply)
+            .ping_response(ping_response)
+            .parity_even(false)
+            .build();
+        ack.set_parity_even(!ack.is_parity_even());
+        ack
+    }
+
     /// The byte has an even number of ones
     fn is_parity_even(self) -> bool {
         u8::from(self).count_ones() % 2 == 0
@@ -226,6 +270,8 @@ struct BitPair {
 
 /// The second ack byte of a Time Coordination message, checking the first
 #[bitsize(8)]
+#[binrw]
+#[brw(little)]
 #[derive(FromBits, PartialEq, DebugBits, Copy, Clone)]
 struct AckCheckByte {
     pairs: [BitPair; 4],
@@ -233,65 +279,73 @@ struct AckCheckByte {
 
 /// The consumer's answer to a ping count change: its clock when it answered, so the producer
 /// can stamp its data in the consumer's time
+#[binrw]
+#[brw(little, import(consumer_identifier: SafetyId))]
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct TimeCoordination {
+    #[br(temp)]
+    #[bw(calc = AckByte::new_checked(*ping_count_reply, *ping_response))]
+    ack: AckByte,
     /// The ping count this answers
+    #[br(calc = ack.ping_count_reply())]
+    #[bw(ignore)]
     pub ping_count_reply: u2,
+    #[br(calc = ack.ping_response())]
+    #[bw(ignore)]
+    ping_response: bool,
     /// The consumer's clock when it sent this, in 128 µs counts
     pub consumer_time_value: u16,
+    #[br(temp)]
+    #[bw(calc = ack.check_byte())]
+    ack_check: AckCheckByte,
+    #[br(temp)]
+    #[br(assert(crc == time_coordination_crc(consumer_identifier, ack, consumer_time_value), Error::Crc))]
+    #[br(assert(ack.is_parity_even() && ack_check == ack.check_byte(), Error::Complement))]
+    #[bw(calc = time_coordination_crc(consumer_identifier, ack, *consumer_time_value))]
+    crc: u16,
 }
 
 // ======= Start of TimeCoordination impl ========
 
 impl TimeCoordination {
+    /// The answer to the ping count `ping_count_reply`, sent at `consumer_time_value`
+    pub fn new(ping_count_reply: u2, consumer_time_value: u16) -> Self {
+        TimeCoordination {
+            ping_count_reply,
+            ping_response: true,
+            consumer_time_value,
+        }
+    }
+
     /// The message's bytes, its CRC seeded with `consumer_identifier`
     pub fn encode(&self, consumer_identifier: SafetyId) -> [u8; TIME_COORDINATION_LEN] {
-        let mut ack = AckByte::builder()
-            .ping_count_reply(self.ping_count_reply)
-            .ping_response(true)
-            .parity_even(false)
-            .build();
-        ack.set_parity_even(!ack.is_parity_even());
-        let [time_low, time_high] = self.consumer_time_value.to_le_bytes();
-        let [crc_low, crc_high] =
-            time_coordination_crc(consumer_identifier, ack, self.consumer_time_value).to_le_bytes();
-        [
-            u8::from(ack),
-            time_low,
-            time_high,
-            u8::from(ack.check_byte()),
-            crc_low,
-            crc_high,
-        ]
+        let mut bytes = Cursor::new([0; TIME_COORDINATION_LEN]);
+        self.write_args(&mut bytes, (consumer_identifier,))
+            .expect("a Time Coordination message is TIME_COORDINATION_LEN bytes");
+        bytes.into_inner()
     }
 
     /// Reads a message from `bytes`, checking its CRC (seeded with `consumer_identifier`), parity
     /// and second ack byte. `None` when it carries no ping response.
     pub fn decode(consumer_identifier: SafetyId, bytes: &[u8]) -> Result<Option<Self>> {
-        let &[ack, time_low, time_high, ack_2, crc_low, crc_high] = bytes else {
+        if bytes.len() != TIME_COORDINATION_LEN {
             return Err(Error::Size(bytes.len()));
-        };
-        let ack = AckByte::from(ack);
-        let consumer_time_value = u16::from_le_bytes([time_low, time_high]);
-        if u16::from_le_bytes([crc_low, crc_high])
-            != time_coordination_crc(consumer_identifier, ack, consumer_time_value)
-        {
-            return Err(Error::Crc);
         }
-        if !ack.is_parity_even() || AckCheckByte::from(ack_2) != ack.check_byte() {
-            return Err(Error::Complement);
-        }
-        if !ack.ping_response() {
-            return Ok(None);
-        }
-        Ok(Some(TimeCoordination {
-            ping_count_reply: ack.ping_count_reply(),
-            consumer_time_value,
-        }))
+        let time_coordination =
+            TimeCoordination::read_args(&mut Cursor::new(bytes), (consumer_identifier,))
+                .map_err(failed_check)?;
+        Ok(time_coordination.ping_response.then_some(time_coordination))
     }
 }
 
 // ^^^^^^^^ End of TimeCoordination impl ^^^^^^^^
+
+/// The check a message of the right length failed
+fn failed_check(error: binrw::Error) -> Error {
+    *error
+        .custom_err::<Error>()
+        .expect("the length is checked before reading, so only a check can fail")
+}
 
 fn short_actual_crc(producer_identifier: SafetyId, mode: ModeByte, data: &[u8]) -> u8 {
     let mut digest = CRC_S1.digest_with_initial(producer_identifier.crc_s1_seed());
@@ -332,8 +386,4 @@ fn time_coordination_crc(
     digest.update(&[u8::from(ack)]);
     digest.update(&consumer_time_value.to_le_bytes());
     digest.finalize()
-}
-
-fn read_u16(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }

@@ -1,6 +1,8 @@
 //! Who is at either end of a safety connection, and which configuration the target runs.
 
-use binrw::binrw;
+use std::io::Cursor;
+
+use binrw::{BinWrite, binrw};
 
 use crate::cip::safety::crc::{CRC_S1, CRC_S3};
 use crate::cip::types::{CipDateAndTime, CipUdint, CipUint};
@@ -45,11 +47,9 @@ pub struct SafetyId {
 impl SafetyId {
     /// The identifier's bytes as they are sent, which the CRC seeds are computed over
     fn to_le_bytes(self) -> [u8; 8] {
-        let mut bytes = [0; 8];
-        bytes[0..2].copy_from_slice(&self.vendor_id.to_le_bytes());
-        bytes[2..6].copy_from_slice(&self.device_serial_number.to_le_bytes());
-        bytes[6..8].copy_from_slice(&self.connection_serial_number.to_le_bytes());
-        bytes
+        let mut bytes = Cursor::new([0; 8]);
+        self.write(&mut bytes).expect("a SafetyId is 8 bytes");
+        bytes.into_inner()
     }
 
     /// Seed of the 8-bit CRCs (CRC-S1 and CRC-S2)

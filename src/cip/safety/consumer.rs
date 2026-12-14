@@ -69,11 +69,7 @@ impl SafetyConsumer {
         }
 
         let time_coordination = (message.mode.ping_count() != self.last_ping_count).then(|| {
-            TimeCoordination {
-                ping_count_reply: message.mode.ping_count(),
-                consumer_time_value: clock,
-            }
-            .encode(self.consumer_identifier)
+            TimeCoordination::new(message.mode.ping_count(), clock).encode(self.consumer_identifier)
         });
         self.last_ping_count = message.mode.ping_count();
 
