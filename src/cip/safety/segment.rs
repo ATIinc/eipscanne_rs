@@ -8,7 +8,7 @@ use binrw::{BinResult, BinWrite, binrw};
 use crate::cip::connection_manager::forward_open::ForwardOpenRequest;
 use crate::cip::path::PathSegment;
 use crate::cip::safety::crc::CRC_S4;
-use crate::cip::safety::identity::{Scid, Unid};
+use crate::cip::safety::identity::{SafetyConfigurationIdentifier, UniqueNodeIdentifier};
 use crate::cip::types::{CipUdint, CipUint, CipUsint};
 
 /// The segment byte of a Safety network segment
@@ -35,25 +35,25 @@ pub struct SafetyNetworkSegment {
     format: CipUsint,
 
     /// Configuration the target must run; all zeros skips the check
-    pub scid: Scid,
+    pub safety_configuration_identifier: SafetyConfigurationIdentifier,
 
     // Time Correction EPI and network connection parameters: multicast only
-    #[br(temp, assert(time_correction_epi == 0))]
+    #[br(temp, assert(time_correction_expected_packet_interval == 0))]
     #[bw(calc = 0)]
-    time_correction_epi: CipUdint,
+    time_correction_expected_packet_interval: CipUdint,
     #[br(temp, assert(time_correction_network_connection_parameters == 0))]
     #[bw(calc = 0)]
     time_correction_network_connection_parameters: CipUint,
 
     /// Target UNID (TUNID): a target refuses a connection meant for another node
-    pub target_unid: Unid,
+    pub target_unique_node_identifier: UniqueNodeIdentifier,
     /// Originator UNID (OUNID): the target's outputs and configuration belong to one originator
-    pub originator_unid: Unid,
+    pub originator_unique_node_identifier: UniqueNodeIdentifier,
 
     /// Productions per ping interval: how often the producer asks for a Time Coordination
-    pub ping_interval_epi_multiplier: CipUint,
+    pub ping_interval_expected_packet_interval_multiplier: CipUint,
     /// Least time a Time Coordination takes from consumer to producer, in 128 µs counts
-    pub time_coord_msg_min_multiplier: CipUint,
+    pub time_coordination_message_min_multiplier: CipUint,
     /// Oldest the consumer lets the data get, in 128 µs counts
     pub network_time_expectation_multiplier: CipUint,
     /// Missed productions (1 to 4) before a connection times out

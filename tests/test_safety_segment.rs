@@ -8,7 +8,7 @@ use hex_assert::prelude::*;
 
 use eipscanne_rs::cip::object_ids::ASSEMBLY_CLASS_ID;
 use eipscanne_rs::cip::path::{CipPath, LogicalPathSegment, LogicalSegmentType, PathSegment};
-use eipscanne_rs::cip::safety::identity::{Scid, Unid};
+use eipscanne_rs::cip::safety::identity::{SafetyConfigurationIdentifier, UniqueNodeIdentifier};
 use eipscanne_rs::cip::safety::segment::SafetyNetworkSegment;
 use eipscanne_rs::cip::types::CipByte;
 
@@ -18,23 +18,23 @@ const SAFETY_NETWORK_NUMBER: DateTime = civil::date(2026, 2, 25).at(18, 43, 32, 
 fn segment() -> SafetyNetworkSegment {
     let safety_network_number = SAFETY_NETWORK_NUMBER.try_into().unwrap();
     SafetyNetworkSegment {
-        scid: Scid {
+        safety_configuration_identifier: SafetyConfigurationIdentifier {
             configuration_crc: 0x53E6_936A,
             configuration_time_stamp: civil::date(2026, 12, 10)
                 .at(21, 6, 50, 170_000_000)
                 .try_into()
                 .unwrap(),
         },
-        target_unid: Unid {
+        target_unique_node_identifier: UniqueNodeIdentifier {
             safety_network_number,
             node_address: u32::from(Ipv4Addr::new(172, 31, 19, 210)),
         },
-        originator_unid: Unid {
+        originator_unique_node_identifier: UniqueNodeIdentifier {
             safety_network_number,
             node_address: u32::from(Ipv4Addr::new(172, 31, 19, 1)),
         },
-        ping_interval_epi_multiplier: 100,
-        time_coord_msg_min_multiplier: 0,
+        ping_interval_expected_packet_interval_multiplier: 100,
+        time_coordination_message_min_multiplier: 0,
         network_time_expectation_multiplier: 0x0271,
         timeout_multiplier: 2,
         max_consumer_number: 1,

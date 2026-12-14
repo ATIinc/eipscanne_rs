@@ -9,7 +9,7 @@ use crate::cip::types::{CipDateAndTime, CipUdint, CipUint};
 #[binrw]
 #[brw(little)]
 #[derive(Debug, PartialEq, Clone, Copy, Default)]
-pub struct Unid {
+pub struct UniqueNodeIdentifier {
     /// Safety Network Number (SNN): the network, the same for every node on it
     pub safety_network_number: CipDateAndTime,
     /// The node on that network: its IPv4 address on EtherNet/IP
@@ -21,7 +21,7 @@ pub struct Unid {
 #[binrw]
 #[brw(little)]
 #[derive(Debug, PartialEq, Clone, Copy, Default)]
-pub struct Scid {
+pub struct SafetyConfigurationIdentifier {
     /// Safety Configuration CRC (SCCRC)
     pub configuration_crc: CipUdint,
     /// Safety Configuration Time Stamp (SCTS): when the configuration was made

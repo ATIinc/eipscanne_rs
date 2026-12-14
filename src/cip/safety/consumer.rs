@@ -16,9 +16,9 @@ use crate::cip::safety::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct SafetyConsumer {
     /// The producer, seeding the data CRCs
-    pid: SafetyId,
+    producer_identifier: SafetyId,
     /// This end, seeding the Time Coordination CRCs
-    cid: SafetyId,
+    consumer_identifier: SafetyId,
     network_time_expectation_multiplier: u16,
 
     initialized: bool,
@@ -41,10 +41,14 @@ pub struct Consumed {
 
 impl SafetyConsumer {
     /// A consumer for the connection the Safety network segment `segment` opened
-    pub fn new(pid: SafetyId, cid: SafetyId, segment: &SafetyNetworkSegment) -> Self {
+    pub fn new(
+        producer_identifier: SafetyId,
+        consumer_identifier: SafetyId,
+        segment: &SafetyNetworkSegment,
+    ) -> Self {
         SafetyConsumer {
-            pid,
-            cid,
+            producer_identifier,
+            consumer_identifier,
             network_time_expectation_multiplier: segment.network_time_expectation_multiplier,
             initialized: false,
             last_ping_count: u2::new(3),
@@ -54,7 +58,7 @@ impl SafetyConsumer {
 
     /// Checks the data message `bytes` received at `clock` (128 µs counts)
     pub fn receive(&mut self, clock: u16, bytes: &[u8]) -> Result<Consumed> {
-        let message = DataMessage::decode(self.pid, bytes)?;
+        let message = DataMessage::decode(self.producer_identifier, bytes)?;
 
         // In order, and no further ahead than the data may age
         if self.initialized
@@ -69,7 +73,7 @@ impl SafetyConsumer {
                 ping_count_reply: message.mode.ping_count(),
                 consumer_time_value: clock,
             }
-            .encode(self.cid)
+            .encode(self.consumer_identifier)
         });
         self.last_ping_count = message.mode.ping_count();
 

@@ -77,8 +77,8 @@ impl DataMessage {
         }
     }
 
-    /// The message's bytes, its CRCs seeded with the producer's identifier `pid`
-    pub fn encode(&self, pid: SafetyId) -> Result<Vec<u8>> {
+    /// The message's bytes, its CRCs seeded with `producer_identifier`
+    pub fn encode(&self, producer_identifier: SafetyId) -> Result<Vec<u8>> {
         let data_len = self.data.len();
         if !(1..=MAX_DATA_LEN).contains(&data_len) {
             return Err(Error::Size(data_len));
@@ -89,21 +89,21 @@ impl DataMessage {
         let mut bytes = self.data.clone();
         bytes.push(mode);
         if data_len <= 2 {
-            bytes.push(short_actual_crc(pid, mode, &self.data));
-            bytes.push(short_complement_crc(pid, mode, &complement));
+            bytes.push(short_actual_crc(producer_identifier, mode, &self.data));
+            bytes.push(short_complement_crc(producer_identifier, mode, &complement));
         } else {
-            bytes.extend(long_crc(pid, mode, &self.data).to_le_bytes());
+            bytes.extend(long_crc(producer_identifier, mode, &self.data).to_le_bytes());
             bytes.extend(&complement);
-            bytes.extend(long_crc(pid, mode ^ 0xFF, &complement).to_le_bytes());
+            bytes.extend(long_crc(producer_identifier, mode ^ 0xFF, &complement).to_le_bytes());
         }
         bytes.extend(self.time_stamp.to_le_bytes());
-        bytes.push(time_stamp_crc(pid, mode, self.time_stamp));
+        bytes.push(time_stamp_crc(producer_identifier, mode, self.time_stamp));
         Ok(bytes)
     }
 
-    /// Reads a message from `bytes`, checking every CRC (seeded with the producer's identifier
-    /// `pid`), the mode byte's redundant bits and the complement of the data
-    pub fn decode(pid: SafetyId, bytes: &[u8]) -> Result<Self> {
+    /// Reads a message from `bytes`, checking every CRC (seeded with `producer_identifier`), the
+    /// mode byte's redundant bits and the complement of the data
+    pub fn decode(producer_identifier: SafetyId, bytes: &[u8]) -> Result<Self> {
         let data_len = match bytes.len() {
             7 | 8 => bytes.len() - 6,
             len if len >= 14 && len % 2 == 0 && (len - 8) / 2 <= MAX_DATA_LEN => (len - 8) / 2,
@@ -114,16 +114,18 @@ impl DataMessage {
 
         let time_stamp_at = if data_len <= 2 {
             let complement: Vec<u8> = data.iter().map(|byte| byte ^ 0xFF).collect();
-            if bytes[data_len + 1] != short_actual_crc(pid, mode, data)
-                || bytes[data_len + 2] != short_complement_crc(pid, mode, &complement)
+            if bytes[data_len + 1] != short_actual_crc(producer_identifier, mode, data)
+                || bytes[data_len + 2]
+                    != short_complement_crc(producer_identifier, mode, &complement)
             {
                 return Err(Error::Crc);
             }
             data_len + 3
         } else {
             let complement = &bytes[data_len + 3..2 * data_len + 3];
-            if read_u16(bytes, data_len + 1) != long_crc(pid, mode, data)
-                || read_u16(bytes, 2 * data_len + 3) != long_crc(pid, mode ^ 0xFF, complement)
+            if read_u16(bytes, data_len + 1) != long_crc(producer_identifier, mode, data)
+                || read_u16(bytes, 2 * data_len + 3)
+                    != long_crc(producer_identifier, mode ^ 0xFF, complement)
             {
                 return Err(Error::Crc);
             }
@@ -137,7 +139,7 @@ impl DataMessage {
             2 * data_len + 5
         };
         let time_stamp = read_u16(bytes, time_stamp_at);
-        if bytes[time_stamp_at + 2] != time_stamp_crc(pid, mode, time_stamp) {
+        if bytes[time_stamp_at + 2] != time_stamp_crc(producer_identifier, mode, time_stamp) {
             return Err(Error::Crc);
         }
 
@@ -179,8 +181,8 @@ pub struct TimeCoordination {
 // ======= Start of TimeCoordination impl ========
 
 impl TimeCoordination {
-    /// The message's bytes, its CRC seeded with the consumer's identifier `cid`
-    pub fn encode(&self, cid: SafetyId) -> [u8; TIME_COORDINATION_LEN] {
+    /// The message's bytes, its CRC seeded with `consumer_identifier`
+    pub fn encode(&self, consumer_identifier: SafetyId) -> [u8; TIME_COORDINATION_LEN] {
         let ack = AckByte::builder()
             .ping_count_reply(self.ping_count_reply)
             .ping_response(true)
@@ -189,19 +191,19 @@ impl TimeCoordination {
         let ack = with_even_parity(u8::from(ack));
         let [time_low, time_high] = self.consumer_time_value.to_le_bytes();
         let [crc_low, crc_high] =
-            time_coordination_crc(cid, ack, self.consumer_time_value).to_le_bytes();
+            time_coordination_crc(consumer_identifier, ack, self.consumer_time_value).to_le_bytes();
         [ack, time_low, time_high, ack_byte_2(ack), crc_low, crc_high]
     }
 
-    /// Reads a message from `bytes`, checking its CRC (seeded with the consumer's identifier
-    /// `cid`), parity and second ack byte. `None` when it carries no ping response.
-    pub fn decode(cid: SafetyId, bytes: &[u8]) -> Result<Option<Self>> {
+    /// Reads a message from `bytes`, checking its CRC (seeded with `consumer_identifier`), parity
+    /// and second ack byte. `None` when it carries no ping response.
+    pub fn decode(consumer_identifier: SafetyId, bytes: &[u8]) -> Result<Option<Self>> {
         let &[ack, time_low, time_high, ack_2, crc_low, crc_high] = bytes else {
             return Err(Error::Size(bytes.len()));
         };
         let consumer_time_value = u16::from_le_bytes([time_low, time_high]);
         if u16::from_le_bytes([crc_low, crc_high])
-            != time_coordination_crc(cid, ack, consumer_time_value)
+            != time_coordination_crc(consumer_identifier, ack, consumer_time_value)
         {
             return Err(Error::Crc);
         }
@@ -221,38 +223,38 @@ impl TimeCoordination {
 
 // ^^^^^^^^ End of TimeCoordination impl ^^^^^^^^
 
-fn short_actual_crc(pid: SafetyId, mode: u8, data: &[u8]) -> u8 {
-    let mut digest = CRC_S1.digest_with_initial(pid.crc_s1_seed());
+fn short_actual_crc(producer_identifier: SafetyId, mode: u8, data: &[u8]) -> u8 {
+    let mut digest = CRC_S1.digest_with_initial(producer_identifier.crc_s1_seed());
     digest.update(&[mode & MODE_BYTE_DATA_MASK]);
     digest.update(data);
     digest.finalize()
 }
 
 /// Seeded with the CRC-S1 seed, like the actual CRC
-fn short_complement_crc(pid: SafetyId, mode: u8, complement: &[u8]) -> u8 {
-    let mut digest = CRC_S2.digest_with_initial(pid.crc_s1_seed());
+fn short_complement_crc(producer_identifier: SafetyId, mode: u8, complement: &[u8]) -> u8 {
+    let mut digest = CRC_S2.digest_with_initial(producer_identifier.crc_s1_seed());
     digest.update(&[(mode ^ 0xFF) & MODE_BYTE_DATA_MASK]);
     digest.update(complement);
     digest.finalize()
 }
 
 /// The actual data's CRC with the mode byte, the complement's with the mode byte inverted
-fn long_crc(pid: SafetyId, mode: u8, data: &[u8]) -> u16 {
-    let mut digest = CRC_S3.digest_with_initial(pid.crc_s3_seed());
+fn long_crc(producer_identifier: SafetyId, mode: u8, data: &[u8]) -> u16 {
+    let mut digest = CRC_S3.digest_with_initial(producer_identifier.crc_s3_seed());
     digest.update(&[mode & MODE_BYTE_DATA_MASK]);
     digest.update(data);
     digest.finalize()
 }
 
-fn time_stamp_crc(pid: SafetyId, mode: u8, time_stamp: u16) -> u8 {
-    let mut digest = CRC_S1.digest_with_initial(pid.crc_s1_seed());
+fn time_stamp_crc(producer_identifier: SafetyId, mode: u8, time_stamp: u16) -> u8 {
+    let mut digest = CRC_S1.digest_with_initial(producer_identifier.crc_s1_seed());
     digest.update(&[mode & MODE_BYTE_TIME_STAMP_MASK]);
     digest.update(&time_stamp.to_le_bytes());
     digest.finalize()
 }
 
-fn time_coordination_crc(cid: SafetyId, ack: u8, consumer_time_value: u16) -> u16 {
-    let mut digest = CRC_S3.digest_with_initial(cid.crc_s3_seed());
+fn time_coordination_crc(consumer_identifier: SafetyId, ack: u8, consumer_time_value: u16) -> u16 {
+    let mut digest = CRC_S3.digest_with_initial(consumer_identifier.crc_s3_seed());
     digest.update(&[ack]);
     digest.update(&consumer_time_value.to_le_bytes());
     digest.finalize()

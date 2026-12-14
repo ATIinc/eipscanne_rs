@@ -49,7 +49,9 @@ use eipscanne_rs::cip::path::{
     PathSegment,
 };
 use eipscanne_rs::cip::safety::consumer::SafetyConsumer;
-use eipscanne_rs::cip::safety::identity::{SafetyId, Scid, Unid};
+use eipscanne_rs::cip::safety::identity::{
+    SafetyConfigurationIdentifier, SafetyId, UniqueNodeIdentifier,
+};
 use eipscanne_rs::cip::safety::message::{DataMessage, TIME_COORDINATION_LEN};
 use eipscanne_rs::cip::safety::producer::SafetyProducer;
 use eipscanne_rs::cip::safety::reply::SafetyApplicationReply;
@@ -90,10 +92,10 @@ const CONFIGURATION_CRC: CipUdint = 0x53E6_936A;
 const CONFIGURATION_TIME_STAMP: DateTime = civil::date(2026, 12, 10).at(21, 6, 50, 170_000_000);
 
 /// Productions per ping interval, the usual values for inputs and outputs
-const INPUT_PING_INTERVAL_EPI_MULTIPLIER: u16 = 100;
-const OUTPUT_PING_INTERVAL_EPI_MULTIPLIER: u16 = 19;
+const INPUT_PING_INTERVAL_EXPECTED_PACKET_INTERVAL_MULTIPLIER: u16 = 100;
+const OUTPUT_PING_INTERVAL_EXPECTED_PACKET_INTERVAL_MULTIPLIER: u16 = 19;
 /// The base format allows EPIs below 100 ms on EtherNet/IP
-const MAX_BASE_FORMAT_EPI_MS: u32 = 99;
+const MAX_BASE_FORMAT_EXPECTED_PACKET_INTERVAL_MS: u32 = 99;
 /// Longest the first Time Coordination may take before the input connection must close
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// The safety clock counts every 128 µs
@@ -139,8 +141,8 @@ struct Args {
     output_size: usize,
 
     /// Expected packet interval of the safety data, in milliseconds (below 100)
-    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=MAX_BASE_FORMAT_EPI_MS as i64))]
-    epi: u32,
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=MAX_BASE_FORMAT_EXPECTED_PACKET_INTERVAL_MS as i64))]
+    expected_packet_interval_ms: u32,
 
     /// Missed productions (1 to 4) before a safety connection faults
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4))]
@@ -159,35 +161,39 @@ enum SafetyConnection {
 }
 
 impl Args {
-    fn epi_us(&self) -> u32 {
-        self.epi * 1000
+    fn expected_packet_interval_us(&self) -> u32 {
+        self.expected_packet_interval_ms * 1000
     }
 
     /// The Safety network segment of a connection, its CPCRC still 0
-    fn safety_segment(&self, ping_interval_epi_multiplier: u16) -> SafetyNetworkSegment {
+    fn safety_segment(
+        &self,
+        ping_interval_expected_packet_interval_multiplier: u16,
+    ) -> SafetyNetworkSegment {
         // EPI x (timeout multiplier + 2) in 128 µs counts: the oldest the data may get
-        let network_time_expectation_multiplier =
-            (self.epi_us() * (u32::from(self.timeout_multiplier) + 2)).div_ceil(128) as u16;
+        let network_time_expectation_multiplier = (self.expected_packet_interval_us()
+            * (u32::from(self.timeout_multiplier) + 2))
+            .div_ceil(128) as u16;
         let safety_network_number = SAFETY_NETWORK_NUMBER
             .try_into()
             .expect("the SNN date is within the CIP date range");
         SafetyNetworkSegment {
-            scid: Scid {
+            safety_configuration_identifier: SafetyConfigurationIdentifier {
                 configuration_crc: CONFIGURATION_CRC,
                 configuration_time_stamp: CONFIGURATION_TIME_STAMP
                     .try_into()
                     .expect("the SCTS date is within the CIP date range"),
             },
-            target_unid: Unid {
+            target_unique_node_identifier: UniqueNodeIdentifier {
                 safety_network_number,
                 node_address: u32::from(self.host),
             },
-            originator_unid: Unid {
+            originator_unique_node_identifier: UniqueNodeIdentifier {
                 safety_network_number,
                 node_address: u32::from(self.originator_ip),
             },
-            ping_interval_epi_multiplier,
-            time_coord_msg_min_multiplier: 0,
+            ping_interval_expected_packet_interval_multiplier,
+            time_coordination_message_min_multiplier: 0,
             network_time_expectation_multiplier,
             timeout_multiplier: self.timeout_multiplier,
             max_consumer_number: 1,
@@ -198,39 +204,40 @@ impl Args {
     /// A class 0, application-triggered, point-to-point safety Forward_Open; the safety data
     /// goes every EPI and the Time Coordination once per ping interval
     fn forward_open_request(&self, connection: SafetyConnection) -> ForwardOpenRequest {
-        let data_epi_us = self.epi_us();
+        let data_expected_packet_interval_us = self.expected_packet_interval_us();
         let (serial_number, t2o_id, ping_multiplier, direction) = match connection {
             SafetyConnection::Inputs => (
                 INPUT_CONNECTION_SERIAL_NUMBER,
                 INPUT_T2O_NETWORK_CONNECTION_ID,
-                INPUT_PING_INTERVAL_EPI_MULTIPLIER,
+                INPUT_PING_INTERVAL_EXPECTED_PACKET_INTERVAL_MULTIPLIER,
                 Direction::Client,
             ),
             SafetyConnection::Outputs => (
                 OUTPUT_CONNECTION_SERIAL_NUMBER,
                 OUTPUT_T2O_NETWORK_CONNECTION_ID,
-                OUTPUT_PING_INTERVAL_EPI_MULTIPLIER,
+                OUTPUT_PING_INTERVAL_EXPECTED_PACKET_INTERVAL_MULTIPLIER,
                 Direction::Server,
             ),
         };
-        let time_coordination_epi_us = data_epi_us * u32::from(ping_multiplier);
+        let time_coordination_expected_packet_interval_us =
+            data_expected_packet_interval_us * u32::from(ping_multiplier);
         let input_len = DataMessage::len(self.input_size) as u16;
         let output_len = DataMessage::len(self.output_size) as u16;
         let time_coordination_len = TIME_COORDINATION_LEN as u16;
         // (O->T RPI, O->T size, T->O RPI, T->O size, consumed point, produced point)
         let (o2t_rpi, o2t_size, t2o_rpi, t2o_size, o2t_point, t2o_point) = match connection {
             SafetyConnection::Inputs => (
-                time_coordination_epi_us,
+                time_coordination_expected_packet_interval_us,
                 time_coordination_len,
-                data_epi_us,
+                data_expected_packet_interval_us,
                 input_len,
                 self.null_instance,
                 self.input_point,
             ),
             SafetyConnection::Outputs => (
-                data_epi_us,
+                data_expected_packet_interval_us,
                 output_len,
-                time_coordination_epi_us,
+                time_coordination_expected_packet_interval_us,
                 time_coordination_len,
                 self.output_point,
                 self.null_instance,
@@ -294,11 +301,12 @@ impl Args {
         };
 
         // The CPCRC covers the request itself, so it goes in last
-        let cpcrc = connection_parameters_crc(&request).expect("an in-memory write cannot fail");
+        let connection_parameters_crc =
+            connection_parameters_crc(&request).expect("an in-memory write cannot fail");
         if let Some(PathSegment::SafetyNetwork(segment)) =
             request.connection_path.segments.last_mut()
         {
-            segment.connection_parameters_crc = cpcrc;
+            segment.connection_parameters_crc = connection_parameters_crc;
         }
         request
     }
@@ -350,29 +358,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // CID of the Time Coordination for the outputs
     let input_pid = safety_reply(&inputs)?.target_id;
     let output_cid = safety_reply(&outputs)?.target_id;
-    let input_cid = SafetyId {
+    let input_consumer_identifier = SafetyId {
         vendor_id: ORIGINATOR_VENDOR_ID,
         device_serial_number: ORIGINATOR_SERIAL_NUMBER,
         connection_serial_number: INPUT_CONNECTION_SERIAL_NUMBER,
     };
-    let output_pid = SafetyId {
+    let output_producer_identifier = SafetyId {
         connection_serial_number: OUTPUT_CONNECTION_SERIAL_NUMBER,
-        ..input_cid
+        ..input_consumer_identifier
     };
     let mut consumer = SafetyConsumer::new(
         input_pid,
-        input_cid,
-        &args.safety_segment(INPUT_PING_INTERVAL_EPI_MULTIPLIER),
+        input_consumer_identifier,
+        &args.safety_segment(INPUT_PING_INTERVAL_EXPECTED_PACKET_INTERVAL_MULTIPLIER),
     );
     let mut producer = SafetyProducer::new(
-        output_pid,
+        output_producer_identifier,
         output_cid,
-        &args.safety_segment(OUTPUT_PING_INTERVAL_EPI_MULTIPLIER),
-        args.epi_us(),
+        &args.safety_segment(OUTPUT_PING_INTERVAL_EXPECTED_PACKET_INTERVAL_MULTIPLIER),
+        args.expected_packet_interval_us(),
     );
 
     // ========= 3. Exchange safe I/O ============
-    let mut send_timer = interval(Duration::from_micros(u64::from(args.epi_us())));
+    let mut send_timer = interval(Duration::from_micros(u64::from(
+        args.expected_packet_interval_us(),
+    )));
     let mut output_sequence_number: u32 = rand::random();
     let mut time_coordination_sequence_number: u32 = rand::random();
     let count_delay = Duration::from_millis(args.count_delay);
