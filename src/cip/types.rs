@@ -55,3 +55,12 @@ impl From<CipShortString> for String {
 }
 
 // ^^^^^^^ End of CipShortString impl ^^^^^^^^
+
+/// DATE_AND_TIME: a point in time as milliseconds since midnight and days since 1972-01-01
+#[binrw]
+#[brw(little)]
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+pub struct CipDateAndTime {
+    pub time_of_day: CipUdint,
+    pub date: CipUint,
+}

@@ -5,6 +5,9 @@ use binrw::{BinRead, BinResult, BinWrite, Endian, binrw};
 use bilge::prelude::{BuilderBits, DebugBits, FromBits, bitsize, u2, u3, u7};
 
 use crate::cip::object_ids::ASSEMBLY_CLASS_ID;
+use crate::cip::safety::segment::{
+    SAFETY_NETWORK_SEGMENT, SAFETY_NETWORK_SEGMENT_LEN, SafetyNetworkSegment,
+};
 use crate::cip::types::{CipByte, CipUint, CipUsint};
 
 const BYTES_PER_PATH_WORD: usize = 2;
@@ -168,6 +171,9 @@ pub enum PathSegment {
 
     #[br(pre_assert(SegmentType::from(u3::new(segment_byte >> 5)) == SegmentType::LogicalSegment))]
     Logical(LogicalPathSegment),
+
+    #[br(pre_assert(segment_byte == SAFETY_NETWORK_SEGMENT))]
+    SafetyNetwork(SafetyNetworkSegment),
 }
 
 // ======= Start of PathSegment impl ========
@@ -178,6 +184,7 @@ impl PathSegment {
         match self {
             PathSegment::ElectronicKey(_) => ELECTRONIC_KEY_SEGMENT_LEN,
             PathSegment::Logical(segment) => segment.byte_len(),
+            PathSegment::SafetyNetwork(_) => SAFETY_NETWORK_SEGMENT_LEN,
         }
     }
 }
@@ -213,8 +220,8 @@ fn parse_segments_until(word_len: u8) -> BinResult<Vec<PathSegment>> {
 
 /// A padded path (Request Path / Connection Path in Wireshark).
 ///
-/// Logical segments (class, instance, attribute, connection point) and the electronic key are
-/// modelled. Reading takes the path size in 16-bit words, which is
+/// Logical segments (class, instance, attribute, connection point), the electronic key and the
+/// Safety network segment are modelled. Reading takes the path size in 16-bit words, which is
 /// how every packet carries it (Request Path Size, Connection Path Size).
 #[binrw]
 #[brw(little)]

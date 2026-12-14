@@ -100,6 +100,28 @@ pub enum ConnectionManagerExtendedStatus {
     NoUserConfigurableLinkConsumerResourcesConfiguredInTheProducingModule,
     #[brw(magic = 0x0800u16)]
     NetworkLinkOffline,
+    #[brw(magic = 0x0801u16)]
+    IncompatibleMulticastRpi,
+    #[brw(magic = 0x0802u16)]
+    InvalidSafetyConnectionSize,
+    #[brw(magic = 0x0803u16)]
+    InvalidSafetyConnectionFormat,
+    #[brw(magic = 0x0804u16)]
+    InvalidTimeCorrectionConnectionParameters,
+    #[brw(magic = 0x0805u16)]
+    InvalidPingIntervalEpiMultiplier,
+    #[brw(magic = 0x0806u16)]
+    InvalidTimeCoordinationMsgMinMultiplier,
+    #[brw(magic = 0x0807u16)]
+    InvalidNetworkTimeExpectationMultiplier,
+    #[brw(magic = 0x0808u16)]
+    InvalidSafetyTimeoutMultiplier,
+    #[brw(magic = 0x0809u16)]
+    InvalidMaxConsumerNumber,
+    #[brw(magic = 0x080Au16)]
+    InvalidConnectionParametersCrc,
+    #[brw(magic = 0x080Bu16)]
+    InvalidTimeCorrectionConnectionId,
     #[brw(magic = 0x0810u16)]
     NoTargetApplicationDataAvailable,
     #[brw(magic = 0x0811u16)]
