@@ -73,47 +73,34 @@ pub const SAFETY_NETWORK_SEGMENT_LEN: usize = 56;
 /// The segment's last fields, which the CPCRC leaves out: the CPCRC and the Time Correction
 /// Connection ID
 const SAFETY_NETWORK_SEGMENT_UNCOVERED_LEN: usize = 8;
+/// Where the CPCRC's two ranges of a Forward_Open's request data start and end
+const CONNECTION_SERIAL_NUMBER_AT: usize = 10;
+const ORIGINATOR_SERIAL_NUMBER_AT: usize = 14;
+const CONNECTION_TIMEOUT_MULTIPLIER_AT: usize = 18;
 
-/// The CPCRC of `request`, for its Safety network segment. It covers what the target uses to
-/// set up the connection: the connection serial number, originator vendor ID, timeout
-/// multiplier, both RPIs and network connection parameters, the transport type, the path size
-/// and the path, up to the CPCRC itself. The connection IDs, timing of the request and the
+/// The CPCRC of `request`, whose path ends in its Safety network segment. It covers what the
+/// target uses to set up the connection: the connection serial number, originator vendor ID,
+/// timeout multiplier, both RPIs and network connection parameters, the transport type, the path
+/// size and the path, up to the CPCRC itself. The connection IDs, timing of the request and the
 /// originator serial number are left out.
 pub fn connection_parameters_crc(request: &ForwardOpenRequest) -> BinResult<CipUdint> {
-    let mut covered = Cursor::new(Vec::new());
-    request
-        .connection_triad
-        .connection_serial_number
-        .write_le(&mut covered)?;
-    request
-        .connection_triad
-        .originator_vendor_id
-        .write_le(&mut covered)?;
-    request
-        .connection_timeout_multiplier
-        .write_le(&mut covered)?;
-    [0u8; 3].write_le(&mut covered)?;
-    request
-        .o2t_requested_packet_interval
-        .write_le(&mut covered)?;
-    request
-        .o2t_network_connection_parameters
-        .write_le(&mut covered)?;
-    request
-        .t2o_requested_packet_interval
-        .write_le(&mut covered)?;
-    request
-        .t2o_network_connection_parameters
-        .write_le(&mut covered)?;
-    request.transport_type_trigger.write_le(&mut covered)?;
-    (request.connection_path.word_len() as CipUsint).write_le(&mut covered)?;
-    for segment in &request.connection_path.segments {
-        segment.write_le(&mut covered)?;
-        if let PathSegment::SafetyNetwork(_) = segment {
-            let covered_len = covered.get_ref().len() - SAFETY_NETWORK_SEGMENT_UNCOVERED_LEN;
-            covered.get_mut().truncate(covered_len);
-            covered.set_position(covered_len as u64);
-        }
-    }
-    Ok(CRC_S4.checksum(covered.get_ref()))
+    let Some(PathSegment::SafetyNetwork(_)) = request.connection_path.segments.last() else {
+        return Err(binrw::Error::AssertFail {
+            pos: 0,
+            message: "the connection path does not end in a Safety network segment".to_string(),
+        });
+    };
+    let mut written = Cursor::new(Vec::new());
+    request.write(&mut written)?;
+    let bytes = written.into_inner();
+
+    let mut digest = CRC_S4.digest();
+    // Connection serial number and originator vendor ID; not the originator serial number
+    digest.update(&bytes[CONNECTION_SERIAL_NUMBER_AT..ORIGINATOR_SERIAL_NUMBER_AT]);
+    // Timeout multiplier through the path, less the segment's CPCRC and Time Correction ID
+    digest.update(
+        &bytes
+            [CONNECTION_TIMEOUT_MULTIPLIER_AT..bytes.len() - SAFETY_NETWORK_SEGMENT_UNCOVERED_LEN],
+    );
+    Ok(digest.finalize())
 }

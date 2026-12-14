@@ -178,6 +178,7 @@ fn forward_open_request() -> ForwardOpenRequest {
 fn test_connection_parameters_crc_covers_what_the_target_uses() {
     let request = forward_open_request();
     let crc = connection_parameters_crc(&request).unwrap();
+    assert_eq!(crc, 0x22EB_31EC);
 
     // Not covered: connection IDs, request timing, originator serial number, the CPCRC itself
     let mut uncovered = request.clone();
