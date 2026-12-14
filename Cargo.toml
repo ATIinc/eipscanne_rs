@@ -12,6 +12,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 bilge = "0.5.0"
 binrw = "0.15.2"
+crc = "3.4.0"
 hex-assert = { version = "0.2.0", path = "hex_assert" }
 
 [dev-dependencies]

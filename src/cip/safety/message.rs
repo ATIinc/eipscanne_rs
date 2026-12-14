@@ -4,7 +4,7 @@
 use bilge::prelude::{BuilderBits, DebugBits, FromBits, bitsize, u2, u3};
 
 use crate::cip::io_data::RunOrIdle;
-use crate::cip::safety::crc::{crc_s1, crc_s2, crc_s3};
+use crate::cip::safety::crc::{CRC_S1, CRC_S2, CRC_S3};
 use crate::cip::safety::identity::SafetyId;
 use crate::cip::safety::{Error, Result};
 
@@ -222,36 +222,40 @@ impl TimeCoordination {
 // ^^^^^^^^ End of TimeCoordination impl ^^^^^^^^
 
 fn short_actual_crc(pid: SafetyId, mode: u8, data: &[u8]) -> u8 {
-    crc_s1(
-        crc_s1(pid.crc_s1_seed(), &[mode & MODE_BYTE_DATA_MASK]),
-        data,
-    )
+    let mut digest = CRC_S1.digest_with_initial(pid.crc_s1_seed());
+    digest.update(&[mode & MODE_BYTE_DATA_MASK]);
+    digest.update(data);
+    digest.finalize()
 }
 
 /// Seeded with the CRC-S1 seed, like the actual CRC
 fn short_complement_crc(pid: SafetyId, mode: u8, complement: &[u8]) -> u8 {
-    let mode = (mode ^ 0xFF) & MODE_BYTE_DATA_MASK;
-    crc_s2(crc_s2(pid.crc_s1_seed(), &[mode]), complement)
+    let mut digest = CRC_S2.digest_with_initial(pid.crc_s1_seed());
+    digest.update(&[(mode ^ 0xFF) & MODE_BYTE_DATA_MASK]);
+    digest.update(complement);
+    digest.finalize()
 }
 
 /// The actual data's CRC with the mode byte, the complement's with the mode byte inverted
 fn long_crc(pid: SafetyId, mode: u8, data: &[u8]) -> u16 {
-    crc_s3(
-        crc_s3(pid.crc_s3_seed(), &[mode & MODE_BYTE_DATA_MASK]),
-        data,
-    )
+    let mut digest = CRC_S3.digest_with_initial(pid.crc_s3_seed());
+    digest.update(&[mode & MODE_BYTE_DATA_MASK]);
+    digest.update(data);
+    digest.finalize()
 }
 
 fn time_stamp_crc(pid: SafetyId, mode: u8, time_stamp: u16) -> u8 {
-    let mode_crc = crc_s1(pid.crc_s1_seed(), &[mode & MODE_BYTE_TIME_STAMP_MASK]);
-    crc_s1(mode_crc, &time_stamp.to_le_bytes())
+    let mut digest = CRC_S1.digest_with_initial(pid.crc_s1_seed());
+    digest.update(&[mode & MODE_BYTE_TIME_STAMP_MASK]);
+    digest.update(&time_stamp.to_le_bytes());
+    digest.finalize()
 }
 
 fn time_coordination_crc(cid: SafetyId, ack: u8, consumer_time_value: u16) -> u16 {
-    crc_s3(
-        crc_s3(cid.crc_s3_seed(), &[ack]),
-        &consumer_time_value.to_le_bytes(),
-    )
+    let mut digest = CRC_S3.digest_with_initial(cid.crc_s3_seed());
+    digest.update(&[ack]);
+    digest.update(&consumer_time_value.to_le_bytes());
+    digest.finalize()
 }
 
 /// `ack` with bit 7 set so the byte has an even number of ones

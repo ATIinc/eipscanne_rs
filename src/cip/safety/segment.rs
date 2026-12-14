@@ -7,7 +7,7 @@ use binrw::{BinResult, BinWrite, binrw};
 
 use crate::cip::connection_manager::forward_open::ForwardOpenRequest;
 use crate::cip::path::PathSegment;
-use crate::cip::safety::crc::crc_s4;
+use crate::cip::safety::crc::CRC_S4;
 use crate::cip::safety::identity::{Scid, Unid};
 use crate::cip::types::{CipUdint, CipUint, CipUsint};
 
@@ -73,7 +73,6 @@ pub const SAFETY_NETWORK_SEGMENT_LEN: usize = 56;
 /// The segment's last fields, which the CPCRC leaves out: the CPCRC and the Time Correction
 /// Connection ID
 const SAFETY_NETWORK_SEGMENT_UNCOVERED_LEN: usize = 8;
-const CPCRC_PRESET: u32 = 0xFFFF_FFFF;
 
 /// The CPCRC of `request`, for its Safety network segment. It covers what the target uses to
 /// set up the connection: the connection serial number, originator vendor ID, timeout
@@ -116,5 +115,5 @@ pub fn connection_parameters_crc(request: &ForwardOpenRequest) -> BinResult<CipU
             covered.set_position(covered_len as u64);
         }
     }
-    Ok(crc_s4(CPCRC_PRESET, covered.get_ref()))
+    Ok(CRC_S4.checksum(covered.get_ref()))
 }

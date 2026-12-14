@@ -2,7 +2,7 @@
 
 use binrw::binrw;
 
-use crate::cip::safety::crc::{crc_s1, crc_s3};
+use crate::cip::safety::crc::{CRC_S1, CRC_S3};
 use crate::cip::types::{CipDateAndTime, CipUdint, CipUint};
 
 /// Unique Node Identifier (UNID): a node across every network of a safety system
@@ -54,12 +54,16 @@ impl SafetyId {
 
     /// Seed of the 8-bit CRCs (CRC-S1 and CRC-S2)
     pub fn crc_s1_seed(self) -> u8 {
-        crc_s1(0, &self.to_le_bytes())
+        let mut digest = CRC_S1.digest_with_initial(0);
+        digest.update(&self.to_le_bytes());
+        digest.finalize()
     }
 
     /// Seed of the 16-bit CRCs (CRC-S3)
     pub fn crc_s3_seed(self) -> u16 {
-        crc_s3(0, &self.to_le_bytes())
+        let mut digest = CRC_S3.digest_with_initial(0);
+        digest.update(&self.to_le_bytes());
+        digest.finalize()
     }
 }
 
