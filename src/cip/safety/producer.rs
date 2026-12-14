@@ -96,7 +96,7 @@ impl SafetyProducer {
         if self.productions_in_ping_interval
             >= self.ping_interval_expected_packet_interval_multiplier
         {
-            self.ping_count = u2::new((self.ping_count.value() + 1) % 4);
+            self.ping_count = self.ping_count.wrapping_add(u2::new(1));
             self.productions_in_ping_interval = 0;
         }
         if self.productions_in_ping_interval == TIME_COORDINATION_CHECK_PRODUCTION {
@@ -133,9 +133,8 @@ impl SafetyProducer {
         }
 
         // It answers this ping interval's ping or the one before, in time for the 16-bit clock
-        let reply = time_coordination.ping_count_reply.value();
-        let ping_count = self.ping_count.value();
-        if reply != ping_count && reply != (ping_count + 3) % 4 {
+        let reply = time_coordination.ping_count_reply;
+        if reply != self.ping_count && reply != self.ping_count.wrapping_sub(u2::new(1)) {
             return Err(Error::Sequence);
         }
         if self.consumer_active
@@ -155,7 +154,10 @@ impl SafetyProducer {
         // Keep the old correction less the drift when that is the earlier (safer) stamp
         let drifted_correction = self.time_correction.wrapping_sub(drift_since_last);
         self.time_correction = if self.consumer_active
-            && drifted_correction.wrapping_sub(worst_case_correction) & 0x8000 == 0
+            && drifted_correction
+                .wrapping_sub(worst_case_correction)
+                .cast_signed()
+                >= 0
         {
             drifted_correction
         } else {

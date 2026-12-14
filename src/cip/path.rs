@@ -169,7 +169,7 @@ pub enum PathSegment {
     #[br(pre_assert(segment_byte == ELECTRONIC_KEY_SEGMENT))]
     ElectronicKey(ElectronicKey),
 
-    #[br(pre_assert(SegmentType::from(u3::new(segment_byte >> 5)) == SegmentType::LogicalSegment))]
+    #[br(pre_assert(LogicalPathDefinition::from(segment_byte).segment_type() == SegmentType::LogicalSegment))]
     Logical(LogicalPathSegment),
 
     #[br(pre_assert(segment_byte == SAFETY_NETWORK_SEGMENT))]
