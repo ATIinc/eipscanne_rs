@@ -13,6 +13,7 @@ repository root: `cargo run --example <name>`; `-- --help` lists its flags.
 | `io-hub-explicit-homing` | Teknic IO-HUB-4-E | explicit | a motor |
 | `io-hub-eds-implicit` | Teknic IO-HUB-4-E, from its EDS | implicit | no |
 | `flexi-net-implicit` | SICK flexi-net | implicit | safety logic inputs |
+| `flexi-net-safety` | SICK flexi-net | implicit (CIP Safety) | safe outputs |
 
 The identity and OpENer examples default to `172.28.0.10`, the adapter
 `tests/integration/start-opener.sh` starts on the host
@@ -66,6 +67,13 @@ cycles. Against `sample-io-hub-adapter` the position moves in spurts while run a
 
 `opener-implicit` against a SICK flexi-net. The outputs count up one byte at a time, then reset
 to 0 before the connection closes.
+
+### flexi-net-safety
+
+The flexi-net's safe inputs and outputs over two CIP Safety connections (base format). The
+outputs count like `flexi-net-implicit`'s once the device has answered the first ping; the inputs
+print once they arrive Run. The safety connection points, their sizes and the null instance come
+from the Safety Designer configuration.
 
 ## Writing a device's assemblies
 
