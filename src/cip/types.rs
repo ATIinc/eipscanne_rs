@@ -1,4 +1,7 @@
+use std::num::TryFromIntError;
+
 use binrw::binrw;
+use jiff::civil::{self, DateTime};
 
 // This file contains the basic types used in the CIP protocol
 pub type CipOctet = u8; // 8-bit value that indicates particular data type
@@ -55,3 +58,37 @@ impl From<CipShortString> for String {
 }
 
 // ^^^^^^^ End of CipShortString impl ^^^^^^^^
+
+/// DATE_AND_TIME: a point in time as milliseconds since midnight and days since 1972-01-01
+#[binrw]
+#[brw(little)]
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+pub struct CipDateAndTime {
+    pub time_of_day: CipUdint,
+    pub date: CipUint,
+}
+
+// ======= Start of CipDateAndTime impl ========
+
+/// Day 0 of `CipDateAndTime::date`
+const CIP_DATE_EPOCH: civil::Date = civil::date(1972, 1, 1);
+
+impl TryFrom<DateTime> for CipDateAndTime {
+    /// The date is before 1972-01-01 or more than 65535 days after it
+    type Error = TryFromIntError;
+
+    fn try_from(date_time: DateTime) -> Result<Self, Self::Error> {
+        let time = date_time.time();
+        let time_of_day = u32::from(time.hour().unsigned_abs()) * 3_600_000
+            + u32::from(time.minute().unsigned_abs()) * 60_000
+            + u32::from(time.second().unsigned_abs()) * 1000
+            + u32::from(time.millisecond().unsigned_abs());
+        let days = (date_time.date() - CIP_DATE_EPOCH).get_days();
+        Ok(CipDateAndTime {
+            time_of_day,
+            date: CipUint::try_from(days)?,
+        })
+    }
+}
+
+// ^^^^^^^ End of CipDateAndTime impl ^^^^^^^^

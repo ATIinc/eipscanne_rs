@@ -32,6 +32,7 @@ use eipscanne_rs::cip::message::shared::ServiceCode;
 use eipscanne_rs::cip::object_ids::{ASSEMBLY_CLASS_ID, IDENTITY_CLASS_ID, IDENTITY_INSTANCE_ID};
 use eipscanne_rs::cip::path::{
     CipPath, ElectronicKey, LogicalPathSegment, LogicalSegmentType, MajorRevisionCompatibility,
+    PathSegment,
 };
 use eipscanne_rs::cip::types::{CipShortString, CipUdint};
 use eipscanne_rs::eip::command::CommandSpecificData;
@@ -338,7 +339,7 @@ fn forward_open_request_with_key(electronic_key: ElectronicKey) -> ForwardOpenRe
     request
         .connection_path
         .segments
-        .insert(0, LogicalPathSegment::new_electronic_key(electronic_key));
+        .insert(0, PathSegment::ElectronicKey(electronic_key));
     request
 }
 
@@ -459,11 +460,23 @@ async fn a_leading_electronic_key_and_any_configuration_instance_are_accepted() 
     let mut scanner = Scanner::connect().await;
     let mut request = forward_open_request(1);
     request.connection_path = CipPath::from_segments(vec![
-        LogicalPathSegment::new_electronic_key(electronic_key()),
-        LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, ASSEMBLY_CLASS_ID),
-        LogicalPathSegment::new_u16(LogicalSegmentType::InstanceId, 1278),
-        LogicalPathSegment::new_u8(LogicalSegmentType::ConnectionPoint, OUTPUT_INSTANCE),
-        LogicalPathSegment::new_u8(LogicalSegmentType::ConnectionPoint, INPUT_INSTANCE),
+        PathSegment::ElectronicKey(electronic_key()),
+        PathSegment::Logical(LogicalPathSegment::new_u8(
+            LogicalSegmentType::ClassId,
+            ASSEMBLY_CLASS_ID,
+        )),
+        PathSegment::Logical(LogicalPathSegment::new_u16(
+            LogicalSegmentType::InstanceId,
+            1278,
+        )),
+        PathSegment::Logical(LogicalPathSegment::new_u8(
+            LogicalSegmentType::ConnectionPoint,
+            OUTPUT_INSTANCE,
+        )),
+        PathSegment::Logical(LogicalPathSegment::new_u8(
+            LogicalSegmentType::ConnectionPoint,
+            INPUT_INSTANCE,
+        )),
     ]);
 
     forward_open_response(&scanner.forward_open(request).await);
@@ -552,9 +565,15 @@ async fn a_request_whose_electronic_key_does_not_match_is_refused() {
         RequestObjectAssembly::new_service_request(
             SESSION_HANDLE,
             CipPath::from_segments(vec![
-                LogicalPathSegment::new_electronic_key(key),
-                LogicalPathSegment::new_u16(LogicalSegmentType::ClassId, IDENTITY_CLASS_ID),
-                LogicalPathSegment::new_u16(LogicalSegmentType::InstanceId, IDENTITY_INSTANCE_ID),
+                PathSegment::ElectronicKey(key),
+                PathSegment::Logical(LogicalPathSegment::new_u16(
+                    LogicalSegmentType::ClassId,
+                    IDENTITY_CLASS_ID,
+                )),
+                PathSegment::Logical(LogicalPathSegment::new_u16(
+                    LogicalSegmentType::InstanceId,
+                    IDENTITY_INSTANCE_ID,
+                )),
             ]),
             ServiceCode::GetAttributeAll,
             None,

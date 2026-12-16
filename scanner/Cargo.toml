@@ -29,6 +29,7 @@ hex-assert = { version = "0.2.0", path = "../hex_assert" }
 pretty_assertions = "1.4.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+jiff = { version = "1.1.1", default-features = false }
 
 [[example]]
 name = "io-hub-eds-implicit"

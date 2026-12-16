@@ -1,10 +1,13 @@
-use std::io::{Seek, Write};
+use std::io::{Seek, SeekFrom, Write};
 
 use binrw::{BinRead, BinResult, BinWrite, Endian, binrw};
 //  Tried to use Deku but that didn't support nested structs: https://github.com/sharksforarms/deku
 use bilge::prelude::{BuilderBits, DebugBits, FromBits, bitsize, u2, u3, u7};
 
 use crate::cip::object_ids::ASSEMBLY_CLASS_ID;
+use crate::cip::safety::segment::{
+    SAFETY_NETWORK_SEGMENT, SAFETY_NETWORK_SEGMENT_LEN, SafetyNetworkSegment,
+};
 use crate::cip::types::{CipByte, CipUint, CipUsint};
 
 const BYTES_PER_PATH_WORD: usize = 2;
@@ -59,17 +62,6 @@ pub struct LogicalPathDefinition {
     pub segment_type: SegmentType,
 }
 
-impl LogicalPathDefinition {
-    /// Electronic Key Segment (0x34): the special logical type's first format
-    pub fn electronic_key() -> Self {
-        LogicalPathDefinition::builder()
-            .logical_segment_format(LogicalSegmentFormat::FormatAsU8)
-            .logical_segment_type(LogicalSegmentType::Special)
-            .segment_type(SegmentType::LogicalSegment)
-            .build()
-    }
-}
-
 /// Major Revision (bits 0-6) and Compatibility (bit 7) of an electronic key. With Compatibility
 /// clear the device must match the key exactly; set, it may accept any key it can emulate.
 #[bitsize(8, new = pub)]
@@ -81,10 +73,14 @@ pub struct MajorRevisionCompatibility {
     pub compatibility: bool,
 }
 
-/// The data of an Electronic Key Segment: the device a connection path is meant for, checked
-/// against its Identity object before the connection opens.
+/// The segment byte of an Electronic Key Segment: the special logical type's first format
+pub const ELECTRONIC_KEY_SEGMENT: u8 = 0x34;
+const ELECTRONIC_KEY_SEGMENT_LEN: usize = 10;
+
+/// Electronic Key Segment: the device a connection path is meant for, checked against its
+/// Identity object before the connection opens.
 #[binrw]
-#[brw(little)]
+#[brw(little, magic = 0x34u8)]
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct ElectronicKey {
     // Key Format 4, the only one defined
@@ -103,10 +99,6 @@ pub struct ElectronicKey {
 #[derive(Debug, PartialEq, Clone, Copy)]
 #[br(import(path_definition: LogicalPathDefinition))]
 pub enum PathData {
-    // Order matters: the electronic key's segment byte has the 8-bit format bits so this must come first
-    #[br(pre_assert(path_definition == LogicalPathDefinition::electronic_key()))]
-    ElectronicKey(ElectronicKey),
-
     #[br(pre_assert(path_definition.logical_segment_format() == LogicalSegmentFormat::FormatAsU8))]
     FormatAsU8(CipUsint),
 
@@ -156,35 +148,60 @@ impl LogicalPathSegment {
         }
     }
 
-    /// Electronic Key Segment (0x34)
-    pub fn new_electronic_key(electronic_key: ElectronicKey) -> Self {
-        LogicalPathSegment {
-            path_definition: LogicalPathDefinition::electronic_key(),
-            u16_padding: None,
-            data: PathData::ElectronicKey(electronic_key),
-        }
-    }
-
     /// Number of bytes this segment occupies on the wire
     fn byte_len(&self) -> usize {
         match self.data {
             PathData::FormatAsU8(_) => 2,
             PathData::FormatAsU16(_) => 4,
-            PathData::ElectronicKey(_) => 10,
         }
     }
 }
 
 // ^^^^^^^^ End of LogicalPathSegment impl ^^^^^^^^
 
+/// One segment of a path
+#[binrw]
+#[brw(little)]
+#[derive(Debug, PartialEq, Clone, Copy)]
+#[br(import(segment_byte: u8))]
+pub enum PathSegment {
+    // Before Logical: the key's segment byte is a logical segment's
+    #[br(pre_assert(segment_byte == ELECTRONIC_KEY_SEGMENT))]
+    ElectronicKey(ElectronicKey),
+
+    #[br(pre_assert(LogicalPathDefinition::from(segment_byte).segment_type() == SegmentType::LogicalSegment))]
+    Logical(LogicalPathSegment),
+
+    #[br(pre_assert(segment_byte == SAFETY_NETWORK_SEGMENT))]
+    SafetyNetwork(SafetyNetworkSegment),
+}
+
+// ======= Start of PathSegment impl ========
+
+impl PathSegment {
+    /// Number of bytes this segment occupies on the wire
+    fn byte_len(&self) -> usize {
+        match self {
+            PathSegment::ElectronicKey(_) => ELECTRONIC_KEY_SEGMENT_LEN,
+            PathSegment::Logical(segment) => segment.byte_len(),
+            PathSegment::SafetyNetwork(_) => SAFETY_NETWORK_SEGMENT_LEN,
+        }
+    }
+}
+
+// ^^^^^^^^ End of PathSegment impl ^^^^^^^^
+
 #[binrw::parser(reader, endian)]
-fn parse_segments_until(word_len: u8) -> BinResult<Vec<LogicalPathSegment>> {
+fn parse_segments_until(word_len: u8) -> BinResult<Vec<PathSegment>> {
     let start_position = reader.stream_position()?;
     let end_position = start_position + (word_len as usize * BYTES_PER_PATH_WORD) as u64;
 
     let mut segments = Vec::new();
     while reader.stream_position()? < end_position {
-        segments.push(LogicalPathSegment::read_options(reader, endian, ())?);
+        // The segment byte decides how the rest reads, so it is read again by the segment
+        let segment_byte = u8::read_options(reader, endian, ())?;
+        reader.seek(SeekFrom::Current(-1))?;
+        segments.push(PathSegment::read_options(reader, endian, (segment_byte,))?);
     }
 
     let final_position = reader.stream_position()?;
@@ -201,33 +218,38 @@ fn parse_segments_until(word_len: u8) -> BinResult<Vec<LogicalPathSegment>> {
     Ok(segments)
 }
 
-/// A padded path made of logical segments (Request Path / Connection Path in Wireshark).
+/// A padded path (Request Path / Connection Path in Wireshark).
 ///
-/// Only logical segments are modelled: every path this library builds or parses consists of
-/// class, instance, attribute, connection point and electronic key segments. Reading takes the
-/// path size in 16-bit words, which is how every packet carries it (Request Path Size,
-/// Connection Path Size).
+/// Logical segments (class, instance, attribute, connection point), the electronic key and the
+/// Safety network segment are modelled. Reading takes the path size in 16-bit words, which is
+/// how every packet carries it (Request Path Size, Connection Path Size).
 #[binrw]
 #[brw(little)]
 #[derive(Debug, PartialEq, Clone, Default)]
 #[br(import(path_word_size: u8))]
 pub struct CipPath {
     #[br(parse_with = parse_segments_until, args(path_word_size))]
-    pub segments: Vec<LogicalPathSegment>,
+    pub segments: Vec<PathSegment>,
 }
 
 // ======= Start of CipPath impl ========
 
 impl CipPath {
-    pub fn from_segments(segments: Vec<LogicalPathSegment>) -> Self {
+    pub fn from_segments(segments: Vec<PathSegment>) -> Self {
         CipPath { segments }
     }
 
     /// `[class, instance]` using 16-bit logical segments
     pub fn new(class_id: u16, instance_id: u16) -> Self {
         Self::from_segments(vec![
-            LogicalPathSegment::new_u16(LogicalSegmentType::ClassId, class_id),
-            LogicalPathSegment::new_u16(LogicalSegmentType::InstanceId, instance_id),
+            PathSegment::Logical(LogicalPathSegment::new_u16(
+                LogicalSegmentType::ClassId,
+                class_id,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u16(
+                LogicalSegmentType::InstanceId,
+                instance_id,
+            )),
         ])
     }
 
@@ -236,17 +258,32 @@ impl CipPath {
     /// request path uses 16-bit segments with a path segment error.
     pub fn new_u8(class_id: u8, instance_id: u8) -> Self {
         Self::from_segments(vec![
-            LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, class_id),
-            LogicalPathSegment::new_u8(LogicalSegmentType::InstanceId, instance_id),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::ClassId,
+                class_id,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::InstanceId,
+                instance_id,
+            )),
         ])
     }
 
     /// `[class, instance, attribute]` using 8-bit logical segments
     pub fn new_full(class_id: u8, instance_id: u8, attribute_id: u8) -> Self {
         Self::from_segments(vec![
-            LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, class_id),
-            LogicalPathSegment::new_u8(LogicalSegmentType::InstanceId, instance_id),
-            LogicalPathSegment::new_u8(LogicalSegmentType::AttributeId, attribute_id),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::ClassId,
+                class_id,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::InstanceId,
+                instance_id,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::AttributeId,
+                attribute_id,
+            )),
         ])
     }
 
@@ -258,16 +295,28 @@ impl CipPath {
         t2o_connection_point: u8,
     ) -> Self {
         Self::from_segments(vec![
-            LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, ASSEMBLY_CLASS_ID),
-            LogicalPathSegment::new_u8(LogicalSegmentType::InstanceId, configuration_instance),
-            LogicalPathSegment::new_u8(LogicalSegmentType::ConnectionPoint, o2t_connection_point),
-            LogicalPathSegment::new_u8(LogicalSegmentType::ConnectionPoint, t2o_connection_point),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::ClassId,
+                ASSEMBLY_CLASS_ID,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::InstanceId,
+                configuration_instance,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::ConnectionPoint,
+                o2t_connection_point,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::ConnectionPoint,
+                t2o_connection_point,
+            )),
         ])
     }
 
     /// Number of bytes the path occupies on the wire
     fn byte_len(&self) -> usize {
-        self.segments.iter().map(LogicalPathSegment::byte_len).sum()
+        self.segments.iter().map(PathSegment::byte_len).sum()
     }
 
     /// Number of 16-bit words the path occupies on the wire (Request Path Size / Connection Path Size)
@@ -305,7 +354,12 @@ mod tests {
     #[test]
     fn test_cip_path_accessors_and_sizes() {
         let full_path = CipPath::new_full(ASSEMBLY_CLASS_ID, 0x96, ASSEMBLY_DATA_ATTRIBUTE_ID);
-        let [class, instance, attribute] = full_path.segments.as_slice() else {
+        let [
+            PathSegment::Logical(class),
+            PathSegment::Logical(instance),
+            PathSegment::Logical(attribute),
+        ] = full_path.segments.as_slice()
+        else {
             panic!("expected class, instance and attribute segments");
         };
         assert_eq!(
@@ -330,7 +384,9 @@ mod tests {
         assert_eq!(full_path.word_len(), 3);
 
         let class_instance = CipPath::new(IDENTITY_CLASS_ID, IDENTITY_INSTANCE_ID);
-        let [class, instance] = class_instance.segments.as_slice() else {
+        let [PathSegment::Logical(class), PathSegment::Logical(instance)] =
+            class_instance.segments.as_slice()
+        else {
             panic!("expected class and instance segments");
         };
         assert_eq!(
@@ -349,8 +405,14 @@ mod tests {
         assert_eq!(connection_path.word_len(), 4);
 
         let mixed_path = CipPath::from_segments(vec![
-            LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, ASSEMBLY_CLASS_ID),
-            LogicalPathSegment::new_u16(LogicalSegmentType::InstanceId, 0x0096),
+            PathSegment::Logical(LogicalPathSegment::new_u8(
+                LogicalSegmentType::ClassId,
+                ASSEMBLY_CLASS_ID,
+            )),
+            PathSegment::Logical(LogicalPathSegment::new_u16(
+                LogicalSegmentType::InstanceId,
+                0x0096,
+            )),
         ]);
         assert_eq!(mixed_path.byte_len(), 6);
         assert_eq!(mixed_path.word_len(), 3);

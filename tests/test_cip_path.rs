@@ -10,7 +10,7 @@ use hex_assert::prelude::*;
 use eipscanne_rs::cip::object_ids::ASSEMBLY_CLASS_ID;
 use eipscanne_rs::cip::path::{
     CipPath, ElectronicKey, LogicalPathSegment, LogicalSegmentType, MajorRevisionCompatibility,
-    PathData,
+    PathSegment,
 };
 use eipscanne_rs::cip::types::CipByte;
 
@@ -92,7 +92,7 @@ fn test_assembly_connection_path_with_electronic_key() {
     ];
 
     let path = CipPath::from_segments(vec![
-        LogicalPathSegment::new_electronic_key(ElectronicKey {
+        PathSegment::ElectronicKey(ElectronicKey {
             vendor_id: 808,
             device_type: 100,
             product_code: 11584,
@@ -102,10 +102,22 @@ fn test_assembly_connection_path_with_electronic_key() {
                 .build(),
             minor_revision: 1,
         }),
-        LogicalPathSegment::new_u8(LogicalSegmentType::ClassId, ASSEMBLY_CLASS_ID),
-        LogicalPathSegment::new_u16(LogicalSegmentType::InstanceId, 1278),
-        LogicalPathSegment::new_u8(LogicalSegmentType::ConnectionPoint, 151),
-        LogicalPathSegment::new_u8(LogicalSegmentType::ConnectionPoint, 152),
+        PathSegment::Logical(LogicalPathSegment::new_u8(
+            LogicalSegmentType::ClassId,
+            ASSEMBLY_CLASS_ID,
+        )),
+        PathSegment::Logical(LogicalPathSegment::new_u16(
+            LogicalSegmentType::InstanceId,
+            1278,
+        )),
+        PathSegment::Logical(LogicalPathSegment::new_u8(
+            LogicalSegmentType::ConnectionPoint,
+            151,
+        )),
+        PathSegment::Logical(LogicalPathSegment::new_u8(
+            LogicalSegmentType::ConnectionPoint,
+            152,
+        )),
     ]);
     assert_eq!(path.word_len(), 10);
 
@@ -119,11 +131,8 @@ fn test_electronic_key_compatibility_is_bit_7() {
     let raw_bytes: Vec<CipByte> = vec![0x34, 0x04, 0x28, 0x03, 0x64, 0x00, 0x40, 0x2d, 0x81, 0x01];
 
     let path = read_path(&raw_bytes).unwrap();
-    let [segment] = path.segments.as_slice() else {
-        panic!("expected one segment, got {:?}", path.segments);
-    };
-    let PathData::ElectronicKey(electronic_key) = segment.data else {
-        panic!("expected an electronic key, got {:?}", segment.data);
+    let [PathSegment::ElectronicKey(electronic_key)] = path.segments.as_slice() else {
+        panic!("expected an electronic key, got {:?}", path.segments);
     };
 
     assert!(electronic_key.major_revision_compatibility.compatibility());

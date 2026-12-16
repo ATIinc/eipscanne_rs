@@ -12,7 +12,7 @@ use eipscanne_rs::cip::object_ids::{
 };
 use eipscanne_rs::cip::path::{
     CipPath, LogicalPathDefinition, LogicalPathSegment, LogicalSegmentFormat, LogicalSegmentType,
-    PathData, SegmentType,
+    PathData, PathSegment, SegmentType,
 };
 use eipscanne_rs::cip::types::CipByte;
 
@@ -172,14 +172,19 @@ fn test_deserialize_cip_path() {
     // Assert equality
     assert_eq!(cip_path.segments.len(), 2);
 
-    let class_segment = &cip_path.segments[0];
+    let [
+        PathSegment::Logical(class_segment),
+        PathSegment::Logical(instance_segment),
+    ] = cip_path.segments.as_slice()
+    else {
+        panic!("expected two logical segments, got {:?}", cip_path.segments);
+    };
     assert_eq!(class_segment.data, PathData::FormatAsU16(IDENTITY_CLASS_ID));
     assert_eq!(
         class_segment.path_definition.logical_segment_type(),
         LogicalSegmentType::ClassId
     );
 
-    let instance_segment = &cip_path.segments[1];
     assert_eq!(
         instance_segment.data,
         PathData::FormatAsU16(IDENTITY_INSTANCE_ID)
