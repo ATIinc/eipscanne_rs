@@ -41,3 +41,6 @@ required-features = ["eds"]
 [[test]]
 name = "eds_forward_open"
 required-features = ["eds"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32.0", default-features = false, features = ["net", "socket", "uio"] }

@@ -4,7 +4,7 @@
 
 use std::io::Cursor;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use binrw::BinRead;
 use tokio::net::UdpSocket;
@@ -20,26 +20,45 @@ use eipscanne_rs::eip::io_packet::{EnIpIoPacket, SequencedAddress};
 use crate::error::{Error, Result};
 use crate::implicit::connection::{ImplicitConnection, data_len_matches_connection, data_size};
 
+#[cfg(target_os = "linux")]
+#[path = "t2o/arrival_time_linux.rs"]
+mod arrival_time;
+#[cfg(not(target_os = "linux"))]
+#[path = "t2o/arrival_time_portable.rs"]
+mod arrival_time;
+
 /// The largest UDP payload, so no packet is cut short
 const MAX_UDP_PAYLOAD: usize = 65_535;
 
 /// Binds the I/O socket to UDP `port` on every interface, before the Forward_Open: adapters send
 /// as soon as they reply. One socket carries both directions: the adapter sends the inputs to this
 /// host on `port` (2222 unless the Forward_Open names another), and the outputs leave from it.
+/// On Linux the kernel records when each packet arrives.
 pub async fn bind_io_socket(port: u16) -> Result<UdpSocket> {
     let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)).await?;
+    arrival_time::record_arrival_times(&socket)?;
     tracing::debug!(local = %socket.local_addr()?, "I/O socket bound");
     Ok(socket)
 }
 
 /// Receives one I/O packet and its sender. Cancel safe.
 pub async fn recv_io_packet(socket: &UdpSocket) -> Result<(EnIpIoPacket, SocketAddr)> {
+    let (packet, from, _) = recv_io_packet_timestamped(socket).await?;
+    Ok((packet, from))
+}
+
+/// Receives one I/O packet, its sender, and when it arrived: the kernel's receive time on Linux,
+/// else (or on a socket not from [`bind_io_socket`]) the time it was read. Cancel safe.
+pub async fn recv_io_packet_timestamped(
+    socket: &UdpSocket,
+) -> Result<(EnIpIoPacket, SocketAddr, SystemTime)> {
     let mut bytes = vec![0u8; MAX_UDP_PAYLOAD];
-    let (len, from): (usize, SocketAddr) = socket.recv_from(&mut bytes).await?;
+    let (len, from, arrived_at): (usize, SocketAddr, SystemTime) =
+        arrival_time::recv_with_arrival_time(socket, &mut bytes).await?;
     bytes.truncate(len);
 
     let packet = EnIpIoPacket::read(&mut Cursor::new(&bytes))?;
-    Ok((packet, from))
+    Ok((packet, from, arrived_at))
 }
 
 /// The least time the adapter gets for its first packet
@@ -154,6 +173,7 @@ mod tests {
     use crate::implicit::connection::test_support::{
         T2O_NETWORK_CONNECTION_ID, TARGET_IP, sample_connection, standard_parameters,
     };
+    use crate::implicit::o2t::send_io_packet;
 
     use super::*;
 
@@ -351,5 +371,26 @@ mod tests {
         connection.request.connection_timeout_multiplier = ConnectionTimeoutMultiplier::X512;
         connection.response.t2o_actual_packet_interval = 10_000_000;
         assert_eq!(input_timeout(&connection), Duration::from_secs(5120));
+    }
+
+    // Elsewhere the arrival time is the time the packet is read
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn packets_carry_their_arrival_time() {
+        let socket = bind_io_socket(0).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sent = input_packet(1, 1, &[0; 32]);
+        send_io_packet(&sender, &sent, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+
+        // The packet waits in the socket buffer
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (packet, from, arrived_at) = recv_io_packet_timestamped(&socket).await.unwrap();
+        assert_eq!(packet.connected_data, sent.connected_data);
+        assert_eq!(from, sender.local_addr().unwrap());
+        let waited = SystemTime::now().duration_since(arrived_at).unwrap();
+        assert!(waited >= Duration::from_millis(50), "waited {waited:?}");
     }
 }
